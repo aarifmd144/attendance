@@ -13,6 +13,69 @@ interface SocketUser {
 let io: Server | null = null;
 const userSockets = new Map<string, Set<string>>();
 const socketToUser = new Map<string, string>();
+const foodOwnerUserIds = new Set<string>();
+// Tracks Food Owner login sessions across both REST login/logout and Socket.IO
+interface FoodOwnerSessionState {
+  hadSocket: boolean;
+  disconnectTimer?: NodeJS.Timeout;
+}
+const loggedInFoodOwners = new Map<string, FoodOwnerSessionState>();
+
+type FoodOwnerStatusListener = (isOnline: boolean, loggedOutUserId?: string) => void;
+const foodOwnerStatusListeners = new Set<FoodOwnerStatusListener>();
+
+export const onFoodOwnerStatusChange = (listener: FoodOwnerStatusListener) => {
+  foodOwnerStatusListeners.add(listener);
+  return () => {
+    foodOwnerStatusListeners.delete(listener);
+  };
+};
+
+const notifyFoodOwnerStatus = (loggedOutUserId?: string) => {
+  const isOnline = hasOnlineFoodOwner();
+  io?.emit('food_owner_status', { isOnline });
+  for (const listener of foodOwnerStatusListeners) {
+    try {
+      listener(isOnline, loggedOutUserId);
+    } catch {
+      // ignore listener errors
+    }
+  }
+};
+
+export const markFoodOwnerLoggedIn = (userId: string) => {
+  const existing = loggedInFoodOwners.get(userId);
+  if (existing?.disconnectTimer) {
+    clearTimeout(existing.disconnectTimer);
+  }
+  const hasSocket = foodOwnerUserIds.has(userId) || existing?.hadSocket || false;
+  loggedInFoodOwners.set(userId, { hadSocket: hasSocket });
+  notifyFoodOwnerStatus();
+};
+
+export const markFoodOwnerLoggedOut = (userId: string) => {
+  const existing = loggedInFoodOwners.get(userId);
+  if (existing?.disconnectTimer) {
+    clearTimeout(existing.disconnectTimer);
+  }
+  loggedInFoodOwners.delete(userId);
+  foodOwnerUserIds.delete(userId);
+
+  const sockets = userSockets.get(userId);
+  if (sockets && io) {
+    for (const socketId of Array.from(sockets)) {
+      const sock = io.sockets.sockets.get(socketId);
+      if (sock) {
+        sock.disconnect(true);
+      }
+      socketToUser.delete(socketId);
+    }
+    userSockets.delete(userId);
+  }
+
+  notifyFoodOwnerStatus(userId);
+};
+
 // Track active calls for sockets to handle abrupt disconnects
 const activeUserCalls = new Map<string, Set<string>>(); // userId -> Set of callIds
 
@@ -117,6 +180,19 @@ export const initSocketServer = (httpServer: HttpServer) => {
 
     // If first socket connection for this user, broadcast user_online
     if (isFirstConnection) {
+      if (user.role === 'FOOD_OWNER') {
+        const existingSession = loggedInFoodOwners.get(userId);
+        if (existingSession?.disconnectTimer) {
+          clearTimeout(existingSession.disconnectTimer);
+        }
+        const wasOnline = hasOnlineFoodOwner();
+        foodOwnerUserIds.add(userId);
+        loggedInFoodOwners.set(userId, { hadSocket: true });
+        if (!wasOnline) {
+          notifyFoodOwnerStatus();
+        }
+      }
+
       socket.broadcast.emit('user_online', {
         userId,
         lastSeenAt: null,
@@ -164,8 +240,9 @@ export const initSocketServer = (httpServer: HttpServer) => {
       }
     }
 
-    // Send currently online user list to this client
+    // Send currently online user list and Food Owner login status to this client
     socket.emit('online_users', Array.from(userSockets.keys()));
+    socket.emit('food_owner_status', { isOnline: hasOnlineFoodOwner() });
 
     // Join conversation room
     socket.on('join_conversation', async (data: { conversationId: string }) => {
@@ -715,6 +792,24 @@ export const initSocketServer = (httpServer: HttpServer) => {
         sockets.delete(socket.id);
         if (sockets.size === 0) {
           userSockets.delete(userId);
+          if (foodOwnerUserIds.has(userId)) {
+            foodOwnerUserIds.delete(userId);
+            const session = loggedInFoodOwners.get(userId);
+            if (session?.hadSocket) {
+              // Brief grace period for page reloads; explicit /auth/logout clears immediately
+              const timer = setTimeout(() => {
+                if (!foodOwnerUserIds.has(userId)) {
+                  loggedInFoodOwners.delete(userId);
+                  if (!hasOnlineFoodOwner()) {
+                    notifyFoodOwnerStatus();
+                  }
+                }
+              }, 4000);
+              loggedInFoodOwners.set(userId, { hadSocket: true, disconnectTimer: timer });
+            } else if (!hasOnlineFoodOwner()) {
+              notifyFoodOwnerStatus();
+            }
+          }
           const lastSeen = new Date();
           await prisma.user.update({
             where: { id: userId },
@@ -743,6 +838,10 @@ export const getIO = (): Server => {
 export const isUserOnline = (userId: string): boolean => {
   const sockets = userSockets.get(userId);
   return !!sockets && sockets.size > 0;
+};
+
+export const hasOnlineFoodOwner = (): boolean => {
+  return foodOwnerUserIds.size > 0 || loggedInFoodOwners.size > 0;
 };
 
 export const getOnlineUserIds = (): string[] => {

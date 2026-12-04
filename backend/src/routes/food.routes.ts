@@ -16,6 +16,7 @@ import {
   getMonthlyFoodReport,
   exportMonthlyFoodExcel,
   exportMonthlyFoodPdf,
+  getFoodOwnerStatus,
 } from '../controllers/food.controller';
 import {
   authenticate,
@@ -27,8 +28,9 @@ import {
 const router = Router();
 
 // ============================================================
-// REAL-TIME STREAM
+// REAL-TIME STREAM & OWNER STATUS
 // ============================================================
+router.get('/owner-status', authenticate, getFoodOwnerStatus);
 router.get('/orders/stream', authenticate, streamOrders);
 
 // ============================================================

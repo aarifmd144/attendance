@@ -1,0 +1,102 @@
+// ============================================================
+// ISOLATED PRISMA SCHEMA DEFINITIONS FOR EXTENSION MODULES
+// Reference schema showing isolated models that plug into the database
+// without modifying existing User schema or core models.
+// ============================================================
+
+model StoreSession {
+  id           String    @id @default(cuid())
+  ownerId      String    @map("owner_id") // References User(id)
+  isStoreOpen  Boolean   @default(false) @map("is_store_open")
+  openedAt     DateTime? @map("opened_at")
+  closedAt     DateTime? @map("closed_at")
+  sessionNotes String?   @map("session_notes")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  orders       ExtFoodOrder[]
+
+  @@index([ownerId])
+  @@index([isStoreOpen])
+  @@map("ext_store_sessions")
+}
+
+model MenuItem {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  category    String   @default("General")
+  price       Float    @default(0.0)
+  imageUrl    String?  @map("image_url")
+  isAvailable Boolean  @default(true) @map("is_available")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([category])
+  @@index([isAvailable])
+  @@map("ext_menu_items")
+}
+
+model ExtFoodOrder {
+  id          String        @id @default(cuid())
+  orderNumber String        @unique @map("order_number")
+  userId      String        @map("user_id") // References User(id)
+  items       Json
+  totalAmount Float         @default(0.0) @map("total_amount")
+  status      String        @default("PENDING") // PENDING, ACCEPTED, PREPARING, READY, DELIVERED, CANCELLED
+  notes       String?
+  sessionId   String?       @map("session_id")
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  session     StoreSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([status])
+  @@index([sessionId])
+  @@map("ext_food_orders")
+}
+
+model ChatGroup {
+  id          String             @id @default(cuid())
+  name        String
+  description String?
+  adminId     String             @map("admin_id") // References User(id)
+  avatarUrl   String?            @map("avatar_url")
+  createdAt   DateTime           @default(now()) @map("created_at")
+  updatedAt   DateTime           @updatedAt @map("updated_at")
+
+  members     ChatGroupMember[]
+  messages    ChatGroupMessage[]
+
+  @@index([adminId])
+  @@map("ext_chat_groups")
+}
+
+model ChatGroupMember {
+  id       String    @id @default(cuid())
+  groupId  String    @map("group_id")
+  userId   String    @map("user_id") // References User(id)
+  role     String    @default("MEMBER") // ADMIN or MEMBER
+  joinedAt DateTime  @default(now()) @map("joined_at")
+
+  group    ChatGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, userId])
+  @@index([groupId])
+  @@index([userId])
+  @@map("ext_chat_group_members")
+}
+
+model ChatGroupMessage {
+  id        String    @id @default(cuid())
+  groupId   String    @map("group_id")
+  senderId  String    @map("sender_id") // References User(id)
+  content   String
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  group     ChatGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@index([groupId, createdAt])
+  @@map("ext_chat_group_messages")
+}

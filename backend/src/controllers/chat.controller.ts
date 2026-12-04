@@ -508,6 +508,219 @@ export const updateGroupTheme = async (req: AuthRequest, res: Response, next: Ne
   }
 };
 
+// PUT /api/chat/groups/:id - Update Group Name & Description
+const updateGroupInfoSchema = z.object({
+  title: z.string().trim().min(2, 'Group name must be at least 2 characters').max(100, 'Group name cannot exceed 100 characters'),
+  description: z.string().trim().max(500, 'Description cannot exceed 500 characters').optional().nullable(),
+});
+
+export const updateGroupInfo = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const conversationId = req.params.id;
+    const currentUserId = req.user!.id;
+    const currentUserRole = req.user!.role;
+
+    const conv = await prisma.chatConversation.findUnique({
+      where: { id: conversationId },
+      include: { participants: true },
+    });
+
+    if (!conv || conv.conversationType !== 'GROUP') {
+      return next(createError('Group conversation not found', 404));
+    }
+
+    const isParticipant = conv.participants.some((p) => p.userId === currentUserId);
+    if (!isParticipant && currentUserRole !== 'ADMIN') {
+      return next(createError('You are not a member of this group', 403));
+    }
+
+    const data = updateGroupInfoSchema.parse(req.body);
+    const updatedTitle = data.title.trim();
+    const updatedDescription = data.description ? data.description.trim() : null;
+
+    const updated = await prisma.chatConversation.update({
+      where: { id: conversationId },
+      data: {
+        title: updatedTitle,
+        description: updatedDescription,
+      },
+    });
+
+    const payload = {
+      conversationId,
+      title: updated.title,
+      description: updated.description,
+    };
+
+    emitToConversation(conversationId, 'group_updated', payload);
+    conv.participants.forEach((p) => {
+      emitToUser(p.userId, 'group_updated', payload);
+    });
+
+    res.json({
+      success: true,
+      data: {
+        id: updated.id,
+        title: updated.title,
+        description: updated.description,
+      },
+      message: 'Group details updated successfully',
+    });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return next(createError(error.errors[0].message, 400));
+    }
+    next(error);
+  }
+};
+
+// DELETE /api/chat/groups/:id/members/:memberId - Remove Group Member (Admin Only)
+export const removeGroupMember = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { id: conversationId, memberId } = req.params;
+    const currentUserId = req.user!.id;
+    const currentUserRole = req.user!.role;
+
+    if (currentUserRole !== 'ADMIN') {
+      return next(createError('Only Administrators can remove group members', 403));
+    }
+
+    const conv = await prisma.chatConversation.findUnique({
+      where: { id: conversationId },
+      include: {
+        participants: {
+          include: {
+            user: {
+              include: { employee: { include: { department: true } } },
+            },
+          },
+        },
+      },
+    });
+
+    if (!conv || conv.conversationType !== 'GROUP') {
+      return next(createError('Group conversation not found', 404));
+    }
+
+    const targetParticipant = conv.participants.find((p) => p.userId === memberId);
+    if (!targetParticipant) {
+      return next(createError('User is not a member of this group', 404));
+    }
+    if (!targetParticipant.user) {
+      return next(createError('User account is unavailable', 404));
+    }
+
+    if (conv.participants.length <= 1) {
+      return next(createError('Cannot remove the last remaining member. Delete the group instead.', 400));
+    }
+
+    await prisma.chatParticipant.delete({
+      where: {
+        conversationId_userId: {
+          conversationId,
+          userId: memberId,
+        },
+      },
+    });
+
+    const removedUser = formatUserDisplay(targetParticipant.user);
+    const removedName = removedUser?.name || targetParticipant.user.email;
+    const sysMsg = await prisma.chatMessage.create({
+      data: {
+        conversationId,
+        senderId: currentUserId,
+        messageType: 'TEXT',
+        messageContent: `🚫 Administrator removed ${removedName} from the group`,
+      },
+      include: {
+        sender: {
+          include: { employee: { include: { department: true } } },
+        },
+      },
+    });
+
+    const remainingParticipants = conv.participants.filter((p) => p.userId !== memberId);
+    const formattedSender = formatUserDisplay(sysMsg.sender);
+    const msgPayload = {
+      id: sysMsg.id,
+      conversationId,
+      senderId: sysMsg.senderId,
+      sender: formattedSender,
+      messageType: sysMsg.messageType,
+      messageContent: sysMsg.messageContent,
+      attachmentUrl: null,
+      attachmentName: null,
+      attachmentSize: null,
+      attachmentType: null,
+      createdAt: sysMsg.createdAt.toISOString(),
+      deliveredAt: null,
+      readAt: null,
+      isDeleted: false,
+    };
+
+    const removePayload = {
+      conversationId,
+      userId: memberId,
+    };
+
+    emitToUser(memberId, 'group_member_removed', removePayload);
+    emitToConversation(conversationId, 'group_member_removed', removePayload);
+    emitToConversation(conversationId, 'receive_message', msgPayload);
+
+    remainingParticipants.forEach((p) => {
+      emitToUser(p.userId, 'group_member_removed', removePayload);
+      emitToUser(p.userId, 'receive_message', msgPayload);
+    });
+
+    res.json({
+      success: true,
+      message: `${removedName} has been removed from the group`,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/chat/groups/:id - Delete Group Conversation (Admin Only)
+export const deleteGroupConversation = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const conversationId = req.params.id;
+    const currentUserRole = req.user!.role;
+
+    if (currentUserRole !== 'ADMIN') {
+      return next(createError('Only Administrators can delete group chats', 403));
+    }
+
+    const conv = await prisma.chatConversation.findUnique({
+      where: { id: conversationId },
+      include: { participants: { select: { userId: true } } },
+    });
+
+    if (!conv || conv.conversationType !== 'GROUP') {
+      return next(createError('Group conversation not found', 404));
+    }
+
+    const participantIds = conv.participants.map((p) => p.userId);
+
+    await prisma.chatConversation.delete({
+      where: { id: conversationId },
+    });
+
+    const payload = { conversationId };
+    emitToConversation(conversationId, 'group_deleted', payload);
+    participantIds.forEach((uid) => {
+      emitToUser(uid, 'group_deleted', payload);
+    });
+
+    res.json({
+      success: true,
+      message: 'Group deleted successfully',
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // GET /api/chat/theme - Get User's Personal Theme
 export const getUserTheme = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {

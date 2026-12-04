@@ -12,22 +12,25 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import api from '../../services/api';
-import { Attendance, Department, Employee } from '../../types';
+import { Attendance, Department, Employee, FoodOwnerAttendance, FoodOwnerAttendanceStatus } from '../../types';
 import { formatDate, formatTime, formatMinutes, getStatusColor, getStatusLabel } from '../../utils';
 import toast from 'react-hot-toast';
 
 export default function AdminReports() {
-  const [reportType, setReportType] = useState<'daily' | 'weekly' | 'monthly' | 'employee'>('monthly');
+  const [reportType, setReportType] = useState<'daily' | 'weekly' | 'monthly' | 'employee' | 'food-owner'>('monthly');
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
   const [selectedDept, setSelectedDept] = useState('');
   const [selectedEmp, setSelectedEmp] = useState('');
+  const [foodOwnerStatusFilter, setFoodOwnerStatusFilter] = useState('ALL');
 
   const [departments, setDepartments] = useState<Department[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [records, setRecords] = useState<Attendance[]>([]);
   const [stats, setStats] = useState<any>(null);
+  const [foodOwnerRecords, setFoodOwnerRecords] = useState<FoodOwnerAttendance[]>([]);
+  const [foodOwnerStats, setFoodOwnerStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -49,6 +52,19 @@ export default function AdminReports() {
   const fetchReport = async () => {
     setLoading(true);
     try {
+      if (reportType === 'food-owner') {
+        const res = await api.get('/food-owner-attendance/report', {
+          params: {
+            year: selectedYear,
+            month: selectedMonth,
+            status: foodOwnerStatusFilter !== 'ALL' ? foodOwnerStatusFilter : undefined,
+          },
+        });
+        setFoodOwnerRecords(res.data.data || []);
+        setFoodOwnerStats(res.data.stats || null);
+        return;
+      }
+
       let endpoint = '';
       if (reportType === 'daily') {
         endpoint = `/reports/daily?date=${selectedDate}${selectedDept ? `&departmentId=${selectedDept}` : ''}`;
@@ -82,10 +98,39 @@ export default function AdminReports() {
 
   useEffect(() => {
     fetchReport();
-  }, [reportType, selectedDate, selectedYear, selectedMonth, selectedDept, selectedEmp]);
+  }, [reportType, selectedDate, selectedYear, selectedMonth, selectedDept, selectedEmp, foodOwnerStatusFilter]);
 
   const handleExport = async (format: 'excel' | 'csv') => {
     try {
+      if (reportType === 'food-owner') {
+        const params = new URLSearchParams({
+          format,
+          year: String(selectedYear),
+          month: String(selectedMonth),
+          ...(foodOwnerStatusFilter !== 'ALL' && { status: foodOwnerStatusFilter }),
+        });
+        const response = await api.get(`/food-owner-attendance/report/export?${params.toString()}`, {
+          responseType: 'blob',
+        });
+        const blob = new Blob([response.data], {
+          type: format === 'excel'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'text/csv',
+        });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `food_owner_attendance_${selectedYear}_${selectedMonth}.${
+          format === 'excel' ? 'xlsx' : 'csv'
+        }`;
+        document.body.appendChild(a);
+        a.click();
+        window.URL.revokeObjectURL(url);
+        document.body.removeChild(a);
+        toast.success(`Exported Food Owner report as ${format.toUpperCase()}`);
+        return;
+      }
+
       const params = new URLSearchParams({
         format,
         ...(selectedDept && { departmentId: selectedDept }),
@@ -148,17 +193,18 @@ export default function AdminReports() {
 
       {/* Tabs */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm flex flex-col md:flex-row gap-4 justify-between items-center">
-        <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-full md:w-auto">
+        <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-full md:w-auto overflow-x-auto">
           {[
             { id: 'monthly', label: 'Monthly Report' },
             { id: 'daily', label: 'Daily Report' },
             { id: 'weekly', label: 'Weekly Summary' },
             { id: 'employee', label: 'Employee-wise' },
+            { id: 'food-owner', label: 'Food Owner Attendance' },
           ].map((t) => (
             <button
               key={t.id}
               onClick={() => setReportType(t.id as any)}
-              className={`flex-1 md:flex-initial px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
+              className={`flex-1 md:flex-initial px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
                 reportType === t.id
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
@@ -209,7 +255,19 @@ export default function AdminReports() {
             </>
           )}
 
-          {reportType === 'employee' ? (
+          {reportType === 'food-owner' ? (
+            <select
+              value={foodOwnerStatusFilter}
+              onChange={(e) => setFoodOwnerStatusFilter(e.target.value)}
+              className="input text-xs w-44"
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="WORKING">Working</option>
+              <option value="ON_BREAK">On Break</option>
+              <option value="COMPLETED">Completed</option>
+              <option value="NOT_STARTED">Not Started</option>
+            </select>
+          ) : reportType === 'employee' ? (
             <select
               value={selectedEmp}
               onChange={(e) => setSelectedEmp(e.target.value)}
@@ -239,6 +297,109 @@ export default function AdminReports() {
         </div>
       </div>
 
+      {/* Food Owner Attendance Report (Separate from Employee Reports) */}
+      {reportType === 'food-owner' ? (
+        <>
+          {foodOwnerStats && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-semibold text-slate-500 uppercase">Total Shift Records</span>
+                <p className="text-2xl font-black text-slate-900 mt-1">{foodOwnerStats.totalRecords || 0}</p>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-semibold text-slate-500 uppercase">Completed Shifts</span>
+                <p className="text-2xl font-black text-emerald-600 mt-1">{foodOwnerStats.completedCount || 0}</p>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-semibold text-slate-500 uppercase">Total Working Hours</span>
+                <p className="text-2xl font-black text-primary-600 mt-1">
+                  {formatMinutes(foodOwnerStats.totalWorkMinutes || 0)}
+                </p>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-semibold text-slate-500 uppercase">Total Break Duration</span>
+                <p className="text-2xl font-black text-amber-600 mt-1">
+                  {formatMinutes(foodOwnerStats.totalBreakMinutes || 0)}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 bg-slate-50/75">
+                    <th className="table-header">Food Owner Name</th>
+                    <th className="table-header">Date</th>
+                    <th className="table-header">Start Time</th>
+                    <th className="table-header">Break Duration</th>
+                    <th className="table-header">Exit Time</th>
+                    <th className="table-header">Total Working Hours</th>
+                    <th className="table-header">Attendance Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={7} className="text-center py-12">
+                        <div className="w-7 h-7 border-3 border-primary-500 border-t-transparent rounded-full animate-spin mx-auto"></div>
+                      </td>
+                    </tr>
+                  ) : foodOwnerRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="text-center py-12 text-slate-400">
+                        <BarChart3 className="w-8 h-8 mx-auto mb-2 opacity-30" />
+                        No Food Owner attendance records for the selected period
+                      </td>
+                    </tr>
+                  ) : (
+                    foodOwnerRecords.map((r) => {
+                      const statusMeta: Record<FoodOwnerAttendanceStatus, { label: string; cls: string }> = {
+                        NOT_STARTED: { label: 'Not Started', cls: 'bg-slate-100 text-slate-700' },
+                        WORKING: { label: 'Working', cls: 'bg-emerald-100 text-emerald-800' },
+                        ON_BREAK: { label: 'On Break', cls: 'bg-amber-100 text-amber-800' },
+                        COMPLETED: { label: 'Completed', cls: 'bg-blue-100 text-blue-800' },
+                      };
+                      const badge = statusMeta[r.status] || statusMeta.NOT_STARTED;
+
+                      return (
+                        <tr key={r.id || `${r.userId}-${r.date}`} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="table-cell font-semibold text-slate-900">
+                            <div>{r.foodOwnerName}</div>
+                            {r.foodOwnerEmail && (
+                              <div className="text-[11px] font-normal text-slate-400">{r.foodOwnerEmail}</div>
+                            )}
+                          </td>
+                          <td className="table-cell text-slate-700">
+                            {r.date ? formatDate(r.date) : '-'}
+                          </td>
+                          <td className="table-cell font-medium text-slate-800">
+                            {r.startTime ? formatTime(r.startTime) : '-'}
+                          </td>
+                          <td className="table-cell text-amber-600 font-medium">
+                            {formatMinutes(r.totalBreakMinutes || 0)}
+                          </td>
+                          <td className="table-cell font-medium text-slate-800">
+                            {r.exitTime ? formatTime(r.exitTime) : '-'}
+                          </td>
+                          <td className="table-cell font-bold text-slate-900">
+                            {formatMinutes(r.totalWorkMinutes || 0)}
+                          </td>
+                          <td className="table-cell">
+                            <span className={`badge ${badge.cls}`}>{badge.label}</span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
       {/* Summary Cards for Monthly/Employee stats */}
       {stats && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -335,6 +496,8 @@ export default function AdminReports() {
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

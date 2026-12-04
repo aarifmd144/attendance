@@ -19,6 +19,9 @@ import {
   markAllNotificationsRead,
   createGroupConversation,
   updateGroupTheme,
+  updateGroupInfo,
+  removeGroupMember,
+  deleteGroupConversation,
   getUserTheme,
   updateUserTheme,
   getCallHistory,
@@ -176,8 +179,11 @@ router.delete('/messages/:id', deleteMessage);
 router.patch('/messages/:id/pin', pinMessage);
 router.post('/messages/:id/forward', forwardMessage);
 
-// Group Management & Themes (Admin Controlled)
+// Group Management & Themes
 router.post('/groups', createGroupConversation);
+router.put('/groups/:id', updateGroupInfo);
+router.delete('/groups/:id', deleteGroupConversation);
+router.delete('/groups/:id/members/:memberId', removeGroupMember);
 router.put('/groups/:id/theme', updateGroupTheme);
 
 // User Personal Theme Settings

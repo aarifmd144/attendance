@@ -2,6 +2,7 @@ import { io, Socket } from 'socket.io-client';
 import { useAuthStore } from '../store/authStore';
 
 let socket: Socket | null = null;
+let socketToken: string | null = null;
 
 export const getSocketUrl = (): string => {
   const customUrl = import.meta.env.VITE_WS_URL || import.meta.env.VITE_BACKEND_URL;
@@ -23,13 +24,14 @@ export const initSocket = (): Socket | null => {
     return null;
   }
 
-  if (socket && socket.connected) {
+  if (socket && socketToken === token) {
     return socket;
   }
 
   if (socket) {
     socket.disconnect();
   }
+  socketToken = token;
 
   const socketUrl = getSocketUrl();
 
@@ -66,4 +68,5 @@ export const disconnectSocket = () => {
     socket.disconnect();
     socket = null;
   }
+  socketToken = null;
 };

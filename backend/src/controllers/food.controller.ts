@@ -7,8 +7,9 @@ import 'jspdf-autotable';
 import prisma from '../utils/prisma';
 import { AuthRequest } from '../middleware/auth';
 import { createError } from '../middleware/errorHandler';
-import { emitToUser, emitToConversation, isUserOnline } from '../services/socket.service';
+import { emitToUser, emitToConversation, isUserOnline, hasOnlineFoodOwner, onFoodOwnerStatusChange } from '../services/socket.service';
 import { formatUserDisplay } from '../utils/chatUtils';
+import { checkFoodOwnerActiveWorkSession } from './foodOwnerAttendance.controller';
 
 // ============================================================
 // REAL-TIME SERVER-SENT EVENTS (SSE) BUS
@@ -33,6 +34,41 @@ export const broadcastOrderEvent = (event: string, data: any) => {
   }
 };
 
+export const isFoodOwnerOnline = (): boolean => {
+  if (hasOnlineFoodOwner()) return true;
+  for (const client of sseClients.values()) {
+    if (client.role === 'FOOD_OWNER') return true;
+  }
+  return false;
+};
+
+// Keep SSE listeners synchronized when Food Owner logs in or logs out
+onFoodOwnerStatusChange((_isOnline, loggedOutUserId) => {
+  if (loggedOutUserId) {
+    for (const [clientId, client] of sseClients.entries()) {
+      if (client.userId === loggedOutUserId) {
+        try {
+          client.res.end();
+        } catch {
+          // ignore
+        }
+        sseClients.delete(clientId);
+      }
+    }
+  }
+  broadcastOrderEvent('FOOD_OWNER_STATUS', { isOnline: isFoodOwnerOnline() });
+});
+
+// GET /api/food/owner-status
+export const getFoodOwnerStatus = (_req: AuthRequest, res: Response) => {
+  res.json({
+    success: true,
+    data: {
+      isOnline: isFoodOwnerOnline(),
+    },
+  });
+};
+
 // GET /api/food/orders/stream (SSE Endpoint)
 export const streamOrders = (req: AuthRequest, res: Response) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -50,7 +86,7 @@ export const streamOrders = (req: AuthRequest, res: Response) => {
   });
 
   // Send initial ping
-  res.write(`event: CONNECTED\ndata: ${JSON.stringify({ connected: true, timestamp: new Date().toISOString() })}\n\n`);
+  res.write(`event: CONNECTED\ndata: ${JSON.stringify({ connected: true, isOnline: isFoodOwnerOnline(), timestamp: new Date().toISOString() })}\n\n`);
 
   // Heartbeat to keep connection open through reverse proxies
   const heartbeat = setInterval(() => {
@@ -64,7 +100,11 @@ export const streamOrders = (req: AuthRequest, res: Response) => {
 
   req.on('close', () => {
     clearInterval(heartbeat);
+    const closedClient = sseClients.get(clientId);
     sseClients.delete(clientId);
+    if (closedClient?.role === 'FOOD_OWNER') {
+      broadcastOrderEvent('FOOD_OWNER_STATUS', { isOnline: isFoodOwnerOnline() });
+    }
   });
 };
 
@@ -134,6 +174,7 @@ export const getFoodItems = async (req: Request, res: Response, next: NextFuncti
       success: true,
       data: items,
       categories: allCategories.map((c) => c.category),
+      foodOwnerOnline: isFoodOwnerOnline(),
     });
   } catch (error) {
     next(error);
@@ -676,6 +717,15 @@ export const createOrder = async (req: AuthRequest, res: Response, next: NextFun
       return next(createError('Only registered employees can place food orders', 403));
     }
 
+    if (!isFoodOwnerOnline()) {
+      return next(
+        createError(
+          'Food Owner is not logged in. Please try again later.',
+          403
+        )
+      );
+    }
+
     const { breakTime, notes, items: orderItemsInput } = createOrderSchema.parse(req.body);
 
     const employee = await prisma.employee.findUnique({
@@ -1019,6 +1069,18 @@ export const getIncomingOrders = async (req: AuthRequest, res: Response, next: N
 // PATCH /api/food/orders/:id/status (Food Owner / Admin updates status)
 export const updateOrderStatus = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
+    // Enforce Food Owner active working session for all order-processing operations
+    if (req.user?.role === 'FOOD_OWNER') {
+      const sessionCheck = await checkFoodOwnerActiveWorkSession(req.user.id);
+      if (!sessionCheck.allowed) {
+        return res.status(403).json({
+          success: false,
+          message: sessionCheck.message,
+          attendanceStatus: sessionCheck.status,
+        });
+      }
+    }
+
     const { id } = req.params;
     const { status } = updateStatusSchema.parse(req.body);
 

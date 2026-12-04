@@ -18,10 +18,13 @@ import {
   Sparkles,
   RefreshCw,
 } from 'lucide-react';
-import api from '../../services/api';
+import api, { API_BASE_URL } from '../../services/api';
+import { getSocket } from '../../services/socket';
 import { useAuthStore } from '../../store/authStore';
 import { FoodItem, FoodOrder, FoodExpensesData, FoodOrderStatus } from '../../types';
 import toast from 'react-hot-toast';
+
+const FOOD_OWNER_OFFLINE_MSG = 'Food Owner is not logged in. Please try again later.';
 
 const BREAK_TIMES = [
   'Morning Tea Break (10:30 AM - 11:00 AM)',
@@ -53,6 +56,11 @@ export default function EmployeeFoodOrdering() {
   const [orderNotes, setOrderNotes] = useState('');
   const [placingOrder, setPlacingOrder] = useState(false);
 
+  // Food Owner Live Login Status
+  const [foodOwnerLoggedIn, setFoodOwnerLoggedIn] = useState<boolean>(false);
+  const [loadingOwnerStatus, setLoadingOwnerStatus] = useState<boolean>(true);
+  const [orderBlockMessage, setOrderBlockMessage] = useState<string | null>(null);
+
   // My Orders State
   const [myOrders, setMyOrders] = useState<FoodOrder[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
@@ -60,6 +68,22 @@ export default function EmployeeFoodOrdering() {
   // Expenses State
   const [expenses, setExpenses] = useState<FoodExpensesData | null>(null);
   const [loadingExpenses, setLoadingExpenses] = useState(false);
+
+  // Fetch Food Owner Login Status
+  const fetchFoodOwnerStatus = async () => {
+    try {
+      const res = await api.get('/food/owner-status');
+      const isOnline = Boolean(res.data?.data?.isOnline);
+      setFoodOwnerLoggedIn(isOnline);
+      if (isOnline) {
+        setOrderBlockMessage(null);
+      }
+    } catch {
+      // keep previous state on transient error
+    } finally {
+      setLoadingOwnerStatus(false);
+    }
+  };
 
   // Fetch Menu Items
   const fetchMenu = async () => {
@@ -73,6 +97,13 @@ export default function EmployeeFoodOrdering() {
       });
       setItems(res.data.data || []);
       setCategories(res.data.categories || []);
+      if (typeof res.data.foodOwnerOnline === 'boolean') {
+        setFoodOwnerLoggedIn(res.data.foodOwnerOnline);
+        setLoadingOwnerStatus(false);
+        if (res.data.foodOwnerOnline) {
+          setOrderBlockMessage(null);
+        }
+      }
     } catch {
       toast.error('Failed to load food menu');
     } finally {
@@ -111,6 +142,73 @@ export default function EmployeeFoodOrdering() {
   }, [selectedCategory, search]);
 
   useEffect(() => {
+    fetchFoodOwnerStatus();
+
+    const applyStatus = (isOnline: boolean) => {
+      setFoodOwnerLoggedIn(isOnline);
+      setLoadingOwnerStatus(false);
+      if (isOnline) {
+        setOrderBlockMessage(null);
+      }
+    };
+
+    const socket = getSocket();
+    const handleSocketStatus = (data: { isOnline: boolean }) => {
+      applyStatus(Boolean(data?.isOnline));
+    };
+    const handleSocketConnect = () => {
+      fetchFoodOwnerStatus();
+    };
+    if (socket) {
+      socket.on('food_owner_status', handleSocketStatus);
+      socket.on('connect', handleSocketConnect);
+    }
+
+    let eventSource: EventSource | null = null;
+    try {
+      const token = useAuthStore.getState().accessToken;
+      if (token) {
+        const streamUrl = `${API_BASE_URL}/food/orders/stream?token=${encodeURIComponent(token)}`;
+        eventSource = new EventSource(streamUrl, { withCredentials: true });
+        eventSource.addEventListener('CONNECTED', (e: any) => {
+          try {
+            const payload = JSON.parse(e.data);
+            if (typeof payload?.isOnline === 'boolean') {
+              applyStatus(payload.isOnline);
+            }
+          } catch {}
+        });
+        eventSource.addEventListener('FOOD_OWNER_STATUS', (e: any) => {
+          try {
+            const payload = JSON.parse(e.data);
+            if (typeof payload?.isOnline === 'boolean') {
+              applyStatus(payload.isOnline);
+            }
+          } catch {}
+        });
+      }
+    } catch {
+      // fallback to socket + polling
+    }
+
+    const interval = setInterval(fetchFoodOwnerStatus, 15000);
+    const handleFocus = () => fetchFoodOwnerStatus();
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      if (socket) {
+        socket.off('food_owner_status', handleSocketStatus);
+        socket.off('connect', handleSocketConnect);
+      }
+      if (eventSource) {
+        eventSource.close();
+      }
+      clearInterval(interval);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, []);
+
+  useEffect(() => {
     if (activeTab === 'my-orders') {
       fetchMyOrders();
       const interval = setInterval(fetchMyOrders, 8000);
@@ -143,6 +241,12 @@ export default function EmployeeFoodOrdering() {
 
   // Place Order
   const handlePlaceOrder = async () => {
+    if (!foodOwnerLoggedIn) {
+      setOrderBlockMessage(FOOD_OWNER_OFFLINE_MSG);
+      toast.error(FOOD_OWNER_OFFLINE_MSG);
+      return;
+    }
+
     if (cartList.length === 0) {
       toast.error('Your cart is empty. Please add items before placing order.');
       return;
@@ -170,11 +274,17 @@ export default function EmployeeFoodOrdering() {
       toast.success('Food order placed successfully!');
       clearCart();
       setOrderNotes('');
+      setOrderBlockMessage(null);
       // Switch to my-orders to track real-time status
       setActiveTab('my-orders');
       fetchMyOrders();
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Failed to place order');
+      const msg = err.response?.data?.message || 'Failed to place order';
+      if (err.response?.status === 403 && msg === FOOD_OWNER_OFFLINE_MSG) {
+        setFoodOwnerLoggedIn(false);
+        setOrderBlockMessage(msg);
+      }
+      toast.error(msg);
     } finally {
       setPlacingOrder(false);
     }
@@ -250,9 +360,27 @@ export default function EmployeeFoodOrdering() {
                 <Coffee className="w-6 h-6" />
               </div>
               <div>
-                <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-                  Food & Refreshments
-                </h1>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+                    Food & Refreshments
+                  </h1>
+                  {!loadingOwnerStatus && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                        foodOwnerLoggedIn
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          foodOwnerLoggedIn ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'
+                        }`}
+                      />
+                      {foodOwnerLoggedIn ? 'Food Owner Online' : 'Food Owner Offline'}
+                    </span>
+                  )}
+                </div>
                 <p className="text-slate-500 text-sm">
                   Order tea, coffee, milk, snacks, bakery items & track your expenses.
                 </p>
@@ -304,6 +432,20 @@ export default function EmployeeFoodOrdering() {
           </div>
         </div>
       </div>
+
+      {!loadingOwnerStatus && !foodOwnerLoggedIn && activeTab === 'menu' && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="text-sm font-bold text-amber-900">
+              {FOOD_OWNER_OFFLINE_MSG}
+            </p>
+            <p className="text-xs text-amber-700 mt-0.5">
+              You can browse available items and add them to your tray. Order submission will unlock automatically once the Food Owner logs in.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* ======================================================== */}
       {/* TAB 1: ORDER FOOD MENU & CART                            */}
@@ -562,13 +704,39 @@ export default function EmployeeFoodOrdering() {
                     Order will be linked to your Employee ID: <strong>{employee?.employeeId}</strong> ({employee?.name}).
                   </div>
 
+                  {!loadingOwnerStatus && !foodOwnerLoggedIn && (
+                    <div
+                      role="alert"
+                      className="p-2.5 rounded-xl bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-semibold flex items-start gap-2"
+                    >
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{orderBlockMessage || FOOD_OWNER_OFFLINE_MSG}</span>
+                    </div>
+                  )}
+
                   <button
+                    type="button"
                     disabled={placingOrder}
+                    aria-disabled={!foodOwnerLoggedIn || placingOrder}
                     onClick={handlePlaceOrder}
-                    className="w-full py-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-md shadow-amber-600/20 flex items-center justify-center gap-2 transition-all"
+                    title={
+                      !foodOwnerLoggedIn
+                        ? FOOD_OWNER_OFFLINE_MSG
+                        : 'Place Food Order'
+                    }
+                    className={`w-full py-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all ${
+                      !foodOwnerLoggedIn || placingOrder
+                        ? 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed shadow-none'
+                        : 'bg-amber-600 hover:bg-amber-700 text-white shadow-md shadow-amber-600/20'
+                    }`}
                   >
                     {placingOrder ? (
                       <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : !foodOwnerLoggedIn ? (
+                      <>
+                        <AlertCircle className="w-4 h-4" />
+                        Place Food Order (₹{cartTotal})
+                      </>
                     ) : (
                       <>
                         <Sparkles className="w-4 h-4" />

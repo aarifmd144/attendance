@@ -12,6 +12,7 @@
     "prisma:push": "prisma db push",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:seed": "ts-node prisma/seed.ts",
+    "prisma:seed:if-empty": "ts-node prisma/seed.ts --if-empty",
     "prisma:studio": "prisma studio"
   },
   "dependencies": {

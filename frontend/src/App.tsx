@@ -2,11 +2,13 @@ import { useEffect } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from './store/authStore';
 import { useChatStore } from './store/chatStore';
+import { disconnectSocket } from './services/socket';
 import ChatNotificationPopup from './components/chat/ChatNotificationPopup';
 
 // Auth Pages
 import Login from './pages/Login';
 import Register from './pages/Register';
+import ModulesDemo from './pages/ModulesDemo';
 
 // Admin Pages
 import AdminLayout from './components/layout/AdminLayout';
@@ -72,6 +74,8 @@ export default function App() {
   useEffect(() => {
     if (isAuthenticated) {
       initChat();
+    } else {
+      disconnectSocket();
     }
   }, [isAuthenticated, initChat]);
 
@@ -153,6 +157,9 @@ export default function App() {
           <Route path="history" element={<FoodOwnerHistory />} />
           <Route path="chat" element={<FoodOwnerChat />} />
         </Route>
+
+        {/* Isolated Extension Modules Showcase */}
+        <Route path="/modules-demo" element={<ModulesDemo />} />
 
         {/* Root redirect */}
         <Route

@@ -17,12 +17,13 @@ import {
 import { useAuthStore } from '../../store/authStore';
 import { useChatStore } from '../../store/chatStore';
 import api from '../../services/api';
+import { disconnectSocket } from '../../services/socket';
 import toast from 'react-hot-toast';
 
 export default function FoodOwnerLayout() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, logout } = useAuthStore();
+  const { user, refreshToken, logout } = useAuthStore();
   const chatUnread = useChatStore((s) => s.unreadTotal);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeCount, setActiveCount] = useState(0);
@@ -43,10 +44,11 @@ export default function FoodOwnerLayout() {
 
   const handleLogout = async () => {
     try {
-      await api.post('/auth/logout');
+      await api.post('/auth/logout', { refreshToken });
     } catch {
       // ignore
     }
+    disconnectSocket();
     logout();
     toast.success('Logged out successfully');
     navigate('/login');

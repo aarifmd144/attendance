@@ -5,6 +5,14 @@ import { subDays, startOfDay, addHours, addMinutes } from 'date-fns';
 const prisma = new PrismaClient();
 
 async function main() {
+  if (process.argv.includes('--if-empty')) {
+    const existingUsers = await prisma.user.count();
+    if (existingUsers > 0) {
+      console.log('ℹ️ Database already seeded, skipping.');
+      return;
+    }
+  }
+
   console.log('🌱 Seeding database...');
 
   // Cleanup

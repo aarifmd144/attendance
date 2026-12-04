@@ -287,6 +287,36 @@ export interface FoodMonthlyReportData {
 }
 
 // ============================================================
+// FOOD OWNER ATTENDANCE TYPES
+// ============================================================
+
+export type FoodOwnerAttendanceStatus = 'NOT_STARTED' | 'WORKING' | 'ON_BREAK' | 'COMPLETED';
+
+export interface FoodOwnerBreak {
+  id: string;
+  attendanceId: string;
+  startTime: string;
+  endTime?: string | null;
+  durationMinutes?: number | null;
+}
+
+export interface FoodOwnerAttendance {
+  id: string | null;
+  userId: string | null;
+  foodOwnerName: string;
+  foodOwnerEmail?: string | null;
+  date: string | null;
+  startTime: string | null;
+  exitTime: string | null;
+  totalWorkMinutes: number;
+  totalBreakMinutes: number;
+  status: FoodOwnerAttendanceStatus;
+  breaks: FoodOwnerBreak[];
+  canManageOrders: boolean;
+  orderAccessMessage: string;
+}
+
+// ============================================================
 // CHAT SYSTEM TYPES
 // ============================================================
 

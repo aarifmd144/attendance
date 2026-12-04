@@ -25,10 +25,13 @@ import auditLogRoutes from './routes/auditLog.routes';
 import settingsRoutes from './routes/settings.routes';
 import holidayRoutes from './routes/holiday.routes';
 import foodRoutes from './routes/food.routes';
+import foodOwnerAttendanceRoutes from './routes/foodOwnerAttendance.routes';
 import chatRoutes from './routes/chat.routes';
+import moduleRoutes from './modules';
 import { initSocketServer } from './services/socket.service';
 
 const app = express();
+app.set('trust proxy', 1);
 const httpServer = http.createServer(app);
 const PORT = process.env.PORT || 5000;
 
@@ -40,12 +43,26 @@ initSocketServer(httpServer);
 // ============================================================
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' },
+  contentSecurityPolicy: {
+    directives: {
+      ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+      'img-src': ["'self'", 'data:', 'blob:', 'https:'],
+      'media-src': ["'self'", 'data:', 'blob:', 'https:'],
+      'connect-src': ["'self'", 'ws:', 'wss:', 'https:'],
+      'upgrade-insecure-requests': null,
+    },
+  },
 }));
 
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 200,
-  message: 'Too many requests from this IP, please try again later.',
+  max: process.env.NODE_ENV === 'production' ? 1500 : 5000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many requests from this IP, please try again later.',
+  },
 });
 app.use('/api/', limiter);
 
@@ -99,7 +116,11 @@ app.use('/api/audit-logs', auditLogRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/holidays', holidayRoutes);
 app.use('/api/food', foodRoutes);
+app.use('/api/food-owner-attendance', foodOwnerAttendanceRoutes);
 app.use('/api/chat', chatRoutes);
+
+// Isolated Feature Modules (V2 Namespaced)
+app.use('/api/v2/modules', moduleRoutes);
 
 // Health check
 app.get('/api/health', (_req, res) => {

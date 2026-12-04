@@ -5,6 +5,7 @@ import { z } from 'zod';
 import prisma from '../utils/prisma';
 import { AuthRequest } from '../middleware/auth';
 import { createError } from '../middleware/errorHandler';
+import { markFoodOwnerLoggedIn, markFoodOwnerLoggedOut } from '../services/socket.service';
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -83,6 +84,10 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
         ipAddress: req.ip,
       },
     });
+
+    if (user.role === 'FOOD_OWNER') {
+      markFoodOwnerLoggedIn(user.id);
+    }
 
     res.json({
       success: true,
@@ -193,6 +198,10 @@ export const refreshToken = async (req: Request, res: Response, next: NextFuncti
       data: { token: newRefreshToken, userId: stored.user.id, expiresAt },
     });
 
+    if (stored.user.role === 'FOOD_OWNER') {
+      markFoodOwnerLoggedIn(stored.user.id);
+    }
+
     res.json({ success: true, data: { accessToken, refreshToken: newRefreshToken } });
   } catch (error) {
     next(error);
@@ -208,6 +217,10 @@ export const logout = async (req: AuthRequest, res: Response, next: NextFunction
     }
 
     if (req.user) {
+      if (req.user.role === 'FOOD_OWNER') {
+        markFoodOwnerLoggedOut(req.user.id);
+      }
+
       await prisma.auditLog.create({
         data: {
           userId: req.user.id,

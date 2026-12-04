@@ -17,9 +17,16 @@ import {
   Coffee,
   XCircle,
   IndianRupee,
+  ShieldAlert,
 } from 'lucide-react';
 import api from '../../services/api';
-import { FoodOrder, FoodOrderStatus, FoodOrderStats } from '../../types';
+import {
+  FoodOrder,
+  FoodOrderStatus,
+  FoodOrderStats,
+  FoodOwnerAttendance,
+} from '../../types';
+import FoodOwnerAttendanceCard from '../../components/food-owner/FoodOwnerAttendanceCard';
 import toast from 'react-hot-toast';
 
 // Web Audio API chime generator for incoming orders
@@ -52,6 +59,9 @@ const playChime = () => {
 export default function FoodOwnerDashboard() {
   const [orders, setOrders] = useState<FoodOrder[]>([]);
   const [stats, setStats] = useState<FoodOrderStats | null>(null);
+  const [attendance, setAttendance] = useState<FoodOwnerAttendance | null>(null);
+  const [attendanceLoading, setAttendanceLoading] = useState(true);
+  const [attendanceError, setAttendanceError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
@@ -62,10 +72,37 @@ export default function FoodOwnerDashboard() {
 
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
 
+  const fetchAttendance = async () => {
+    try {
+      const res = await api.get('/food-owner-attendance/today');
+      setAttendance(res.data.data || null);
+      setAttendanceError(null);
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.message ||
+        (typeof err?.response?.data === 'string' && !err.response.data.trimStart().startsWith('<')
+          ? err.response.data
+          : null) ||
+        (!err?.response
+          ? 'Unable to reach server to load attendance status.'
+          : 'Failed to load today’s attendance status.');
+      setAttendanceError(msg);
+    } finally {
+      setAttendanceLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchAttendance();
+  }, []);
+
   // Fetch orders and stats
   const fetchOrdersAndStats = async (isManual = false) => {
     try {
-      if (isManual) setLoading(true);
+      if (isManual) {
+        setLoading(true);
+        fetchAttendance();
+      }
       const [ordersRes, statsRes] = await Promise.all([
         api.get('/food/orders/incoming', {
           params: {
@@ -116,7 +153,7 @@ export default function FoodOwnerDashboard() {
   useEffect(() => {
     const interval = setInterval(() => {
       fetchOrdersAndStats(false);
-    }, 6000);
+    }, 15000);
 
     // Setup SSE connection
     let eventSource: EventSource | null = null;
@@ -162,7 +199,17 @@ export default function FoodOwnerDashboard() {
   }, [soundEnabled]);
 
   // Update order status handler
+  const canManageOrders = Boolean(attendance?.canManageOrders && attendance?.status === 'WORKING');
+
   const handleUpdateStatus = async (orderId: string, nextStatus: FoodOrderStatus) => {
+    if (!canManageOrders) {
+      toast.error(
+        attendance?.orderAccessMessage ||
+          'Please start work (and ensure you are not on break) to process food orders.'
+      );
+      return;
+    }
+
     setUpdatingId(orderId);
     try {
       const res = await api.patch(`/food/orders/${orderId}/status`, { status: nextStatus });
@@ -172,6 +219,9 @@ export default function FoodOwnerDashboard() {
       const statsRes = await api.get('/food/orders/stats');
       setStats(statsRes.data.data);
     } catch (err: any) {
+      if (err.response?.status === 403) {
+        await fetchAttendance();
+      }
       toast.error(err.response?.data?.message || 'Failed to update order status');
     } finally {
       setUpdatingId(null);
@@ -238,6 +288,34 @@ export default function FoodOwnerDashboard() {
 
   return (
     <div className="space-y-6">
+      {/* Food Owner Attendance & Shift Control */}
+      <FoodOwnerAttendanceCard
+        attendance={attendance}
+        loading={attendanceLoading}
+        error={attendanceError}
+        onUpdated={(updated) => {
+          setAttendance(updated);
+          setAttendanceError(null);
+        }}
+        onRetry={fetchAttendance}
+      />
+
+      {/* Order Processing Blocked Notice */}
+      {!attendanceLoading && !canManageOrders && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex items-start gap-3">
+          <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="text-sm font-bold text-rose-900">
+              Order Processing Locked
+            </p>
+            <p className="text-xs text-rose-700 mt-0.5">
+              {attendance?.orderAccessMessage ||
+                'You must have an active Working attendance session to accept, prepare, or deliver orders.'}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Top Banner & Control Bar */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-5 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -560,17 +638,27 @@ export default function FoodOwnerDashboard() {
                   {order.status === 'PENDING' && (
                     <>
                       <button
-                        disabled={isUpdating}
+                        disabled={isUpdating || !canManageOrders}
                         onClick={() => handleUpdateStatus(order.id, 'ACCEPTED')}
-                        className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2"
+                        title={!canManageOrders ? attendance?.orderAccessMessage : 'Accept Order'}
+                        className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 ${
+                          canManageOrders
+                            ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                            : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                        }`}
                       >
                         {isUpdating ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
                         Accept Order
                       </button>
                       <button
-                        disabled={isUpdating}
+                        disabled={isUpdating || !canManageOrders}
                         onClick={() => handleUpdateStatus(order.id, 'CANCELLED')}
-                        className="py-2.5 px-3 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 rounded-xl text-xs font-semibold transition-colors"
+                        title={!canManageOrders ? attendance?.orderAccessMessage : 'Reject Order'}
+                        className={`py-2.5 px-3 border rounded-xl text-xs font-semibold transition-colors ${
+                          canManageOrders
+                            ? 'bg-white hover:bg-rose-50 text-rose-600 border-rose-200'
+                            : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        }`}
                       >
                         Reject
                       </button>
@@ -579,9 +667,14 @@ export default function FoodOwnerDashboard() {
 
                   {order.status === 'ACCEPTED' && (
                     <button
-                      disabled={isUpdating}
+                      disabled={isUpdating || !canManageOrders}
                       onClick={() => handleUpdateStatus(order.id, 'PREPARING')}
-                      className="flex-1 py-2.5 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2"
+                      title={!canManageOrders ? attendance?.orderAccessMessage : 'Start Preparing'}
+                      className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 ${
+                        canManageOrders
+                          ? 'bg-purple-600 hover:bg-purple-700 text-white'
+                          : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                      }`}
                     >
                       {isUpdating ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ChefHat className="w-3.5 h-3.5" />}
                       Start Preparing
@@ -590,9 +683,14 @@ export default function FoodOwnerDashboard() {
 
                   {order.status === 'PREPARING' && (
                     <button
-                      disabled={isUpdating}
+                      disabled={isUpdating || !canManageOrders}
                       onClick={() => handleUpdateStatus(order.id, 'READY')}
-                      className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2"
+                      title={!canManageOrders ? attendance?.orderAccessMessage : 'Mark as Ready for Pickup'}
+                      className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 ${
+                        canManageOrders
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                      }`}
                     >
                       {isUpdating ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
                       Mark as Ready for Pickup
@@ -601,9 +699,14 @@ export default function FoodOwnerDashboard() {
 
                   {order.status === 'READY' && (
                     <button
-                      disabled={isUpdating}
+                      disabled={isUpdating || !canManageOrders}
                       onClick={() => handleUpdateStatus(order.id, 'DELIVERED')}
-                      className="flex-1 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2"
+                      title={!canManageOrders ? attendance?.orderAccessMessage : 'Confirm Delivered / Picked Up'}
+                      className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-2 ${
+                        canManageOrders
+                          ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                          : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
+                      }`}
                     >
                       {isUpdating ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
                       Confirm Delivered / Picked Up
