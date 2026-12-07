@@ -1,6 +1,7 @@
 import { PrismaClient, AttendanceStatus } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { subDays, startOfDay, addHours, addMinutes } from 'date-fns';
+import { seedFood } from './seed_food';
 
 const prisma = new PrismaClient();
 
@@ -8,7 +9,15 @@ async function main() {
   if (process.argv.includes('--if-empty')) {
     const existingUsers = await prisma.user.count();
     if (existingUsers > 0) {
-      console.log('ℹ️ Database already seeded, skipping.');
+      const foodOwner = await prisma.user.findUnique({
+        where: { email: 'foodowner@techcorp.com' },
+      });
+      if (!foodOwner) {
+        console.log('🍽️ Food Owner account missing; seeding Food Owner and default menu...');
+        await seedFood(prisma, { onlyIfMenuEmpty: true });
+      } else {
+        console.log('ℹ️ Database already seeded, skipping.');
+      }
       return;
     }
   }
@@ -338,9 +347,12 @@ async function main() {
     }
   }
 
+  await seedFood(prisma);
+
   console.log('✅ Database seeded successfully!');
   console.log('\n📋 Login Credentials:');
   console.log('   Admin: admin@techcorp.com / Admin@123');
+  console.log('   Food Owner: foodowner@techcorp.com / Food@123');
   console.log('   Employees: arun.kumar@techcorp.com / Employee@123');
   console.log('   (All 10 employees use password: Employee@123)');
   console.log('\n   Note: New employees must register using their Employee ID + Email');

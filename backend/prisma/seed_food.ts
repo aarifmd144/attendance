@@ -1,70 +1,82 @@
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 
-const prisma = new PrismaClient();
+const defaultPrisma = new PrismaClient();
 
-async function seedFood() {
+export async function seedFood(
+  prisma: PrismaClient = defaultPrisma,
+  options: { onlyIfMenuEmpty?: boolean } = {}
+) {
   console.log('🍽️ Seeding Food Owner & Menu Items...');
 
   // 1. Ensure Food Owner User exists
-  const existingFoodOwner = await prisma.user.findUnique({
+  let foodUser = await prisma.user.findUnique({
     where: { email: 'foodowner@techcorp.com' },
+    include: { employee: true },
   });
 
-    let foodUser = await prisma.user.findUnique({
-      where: { email: 'foodowner@techcorp.com' },
+  if (!foodUser) {
+    const password = await bcrypt.hash('Food@123', 12);
+    foodUser = await prisma.user.create({
+      data: {
+        email: 'foodowner@techcorp.com',
+        password,
+        role: 'FOOD_OWNER',
+        isRegistered: true,
+      },
       include: { employee: true },
     });
+    console.log('✅ Created Food Owner: foodowner@techcorp.com / Food@123');
+  } else {
+    await prisma.user.update({
+      where: { email: 'foodowner@techcorp.com' },
+      data: { role: 'FOOD_OWNER', isRegistered: true },
+    });
+    console.log('ℹ️ Updated existing Food Owner role to FOOD_OWNER');
+  }
 
-    if (!foodUser) {
-      const password = await bcrypt.hash('Food@123', 12);
-      foodUser = await prisma.user.create({
-        data: {
-          email: 'foodowner@techcorp.com',
-          password,
-          role: 'FOOD_OWNER',
-          isRegistered: true,
-        },
-        include: { employee: true },
-      });
-      console.log('✅ Created Food Owner: foodowner@techcorp.com / Food@123');
-    } else {
-      await prisma.user.update({
-        where: { email: 'foodowner@techcorp.com' },
-        data: { role: 'FOOD_OWNER', isRegistered: true },
-      });
-      console.log('ℹ️ Updated existing Food Owner role to FOOD_OWNER');
-    }
+  // Ensure cafeteria department and employee profile exist
+  let dept = await prisma.department.findFirst({ where: { name: 'Cafeteria & Food Services' } });
+  if (!dept) {
+    dept = await prisma.department.create({
+      data: {
+        name: 'Cafeteria & Food Services',
+        description: 'Cafeteria and Workplace Dining Amenities',
+      },
+    });
+  }
 
-    // Ensure cafeteria department and employee profile exist
-    let dept = await prisma.department.findFirst({ where: { name: 'Cafeteria & Food Services' } });
-    if (!dept) {
-      dept = await prisma.department.create({
-        data: {
-          name: 'Cafeteria & Food Services',
-          description: 'Cafeteria and Workplace Dining Amenities',
-        },
-      });
-    }
+  const existingEmployee =
+    foodUser.employee ||
+    (await prisma.employee.findFirst({
+      where: { OR: [{ userId: foodUser.id }, { employeeId: 'FO001' }] },
+    }));
 
-    if (!foodUser.employee) {
-      await prisma.employee.create({
-        data: {
-          employeeId: 'FO001',
-          userId: foodUser.id,
-          name: 'Cafeteria & Food Services',
-          email: foodUser.email,
-          phone: '+91 9876543099',
-          departmentId: dept.id,
-          designation: 'Cafeteria Manager',
-          joiningDate: new Date('2023-01-01'),
-          status: 'ACTIVE',
-        },
-      });
-      console.log('✅ Created Employee record for Food Owner');
-    }
+  if (!existingEmployee) {
+    await prisma.employee.create({
+      data: {
+        employeeId: 'FO001',
+        userId: foodUser.id,
+        name: 'Cafeteria & Food Services',
+        email: foodUser.email,
+        phone: '+91 9876543099',
+        departmentId: dept.id,
+        designation: 'Cafeteria Manager',
+        joiningDate: new Date('2023-01-01'),
+        status: 'ACTIVE',
+      },
+    });
+    console.log('✅ Created Employee record for Food Owner');
+  }
 
   // 2. Seed Default Menu Items
+  if (options.onlyIfMenuEmpty) {
+    const itemCount = await prisma.foodItem.count();
+    if (itemCount > 0) {
+      console.log('ℹ️ Food menu items already exist, skipping default menu seed.');
+      return;
+    }
+  }
   const items = [
     // Tea & Coffee
     {
@@ -240,11 +252,13 @@ async function seedFood() {
   console.log('🎉 Food Owner and Menu seeding completed successfully!');
 }
 
-seedFood()
-  .catch((e) => {
-    console.error('Error seeding food:', e);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+if (require.main === module) {
+  seedFood(defaultPrisma)
+    .catch((e) => {
+      console.error('Error seeding food:', e);
+      process.exit(1);
+    })
+    .finally(async () => {
+      await defaultPrisma.$disconnect();
+    });
+}

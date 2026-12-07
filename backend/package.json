@@ -13,6 +13,7 @@
     "prisma:deploy": "prisma migrate deploy",
     "prisma:seed": "ts-node prisma/seed.ts",
     "prisma:seed:if-empty": "ts-node prisma/seed.ts --if-empty",
+    "prisma:seed:food": "ts-node prisma/seed_food.ts",
     "prisma:studio": "prisma studio"
   },
   "dependencies": {
